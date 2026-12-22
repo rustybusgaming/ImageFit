@@ -147,6 +147,16 @@ Two details worth not "fixing":
 - `background === "cover"` doubles as the fill/crop flag: it selects `Math.max` scaling
   (fill and overflow), every other background mode selects `Math.min` (contain and letterbox).
 
+A GIF source exported to platform presets stays GIF by default (`gifExport.ts`): frames are
+decoded with `ImageDecoder` (exact per-frame delays) or, where that API is missing, by FFmpeg
+with `showinfo` timestamps; each frame is composited by the same `renderResize`, and FFmpeg's
+concat demuxer stitches the PNG frames back with their delays (`-fps_mode vfr`). Keep it on
+`renderResize` rather than porting backgrounds/effects to FFmpeg filters — that would be a second
+copy of `imageRenderCore`. The concat list repeats its last entry so the final frame keeps its
+delay; capping `-frames:v` instead drops that delay, so it is only done for single-frame GIFs.
+`MAX_TOTAL_PIXELS` bounds frames × output pixels, because every rendered frame sits in wasm memory
+until the GIF is written.
+
 `gpuImageProcessor.ts` reports which of these paths is live (`getRenderPath()`) for the desktop
 panel; it decides nothing itself.
 
