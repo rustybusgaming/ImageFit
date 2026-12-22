@@ -249,7 +249,7 @@ export default function App() {
             </div>
 
             <div className="space-y-4 lg:sticky lg:top-6 lg:self-start">
-              <ExportPanel image={image} platforms={selectedPlatforms} transform={transform} />
+              <ExportPanel image={image} platforms={selectedPlatforms} transform={transform} sourceFile={imageFile} />
               <ImageSquisher image={image} sourceFile={imageFile} />
 
               <div className="border border-[#ff7448]/35 bg-[#241713] p-5 text-[#fff5ee] shadow-[0_16px_40px_-28px_rgba(0,0,0,0.9)]">

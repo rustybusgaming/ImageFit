@@ -34,7 +34,7 @@ export interface TargetCompressionSettings extends CompressionSettings {
   maxBytes: number;
 }
 
-const domBackend: CanvasBackend = {
+export const domBackend: CanvasBackend = {
   create(width, height) {
     const canvas = document.createElement("canvas");
     canvas.width = width;

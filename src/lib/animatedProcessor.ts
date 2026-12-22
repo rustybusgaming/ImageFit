@@ -52,7 +52,7 @@ const EFFECT_FILTERS: Record<ImageEffect, string> = {
  * GIF palette size per preset quality. Halving the palette was measured to cut a typical GIF by
  * roughly a quarter, which makes it the gentlest lever for the lossier presets.
  */
-function getGifColours(quality: number): number {
+export function getGifColours(quality: number): number {
   if (quality >= 0.8) return 256;
   if (quality >= 0.5) return 128;
   if (quality >= 0.25) return 64;
@@ -78,7 +78,7 @@ function buildFilter(scale: number, fps: number | null, effect: ImageEffect): st
  * still came out larger and no closer to the source than plain palette mapping.
  * `palettegen` reserves a transparent entry by default, so transparency survives.
  */
-function buildGifFilter(base: string, colours: number): string {
+export function buildGifFilter(base: string, colours: number): string {
   const palette = `split[palettesource][frames];[palettesource]palettegen=stats_mode=diff:max_colors=${colours}[palette];[frames][palette]paletteuse=dither=none:diff_mode=rectangle`;
   return base ? `${base},${palette}` : palette;
 }

@@ -4,21 +4,30 @@ import { resizeImage } from "../lib/imageProcessor";
 import type { BackgroundMode, ExportSettings, ImageEffect, ImageTransform, OutputFormat } from "../lib/imageProcessor";
 import { downloadBlob } from "../lib/download";
 import { downloadZip } from "../lib/zip";
+import { exportGifForPreset } from "../lib/gifExport";
+import { readImageFormat } from "../lib/imageFormats";
 import type { PlatformPreset } from "../data/platforms";
 
 interface Props {
   image: string;
   platforms: PlatformPreset[];
   transform?: ImageTransform;
+  /** The original upload. A GIF is exported from it frame by frame, keeping its animation. */
+  sourceFile?: File | null;
 }
 
-export default function ExportPanel({ image, platforms, transform }: Props) {
+type ExportFormat = OutputFormat | "gif";
+
+export default function ExportPanel({ image, platforms, transform, sourceFile = null }: Props) {
   const [isExporting, setIsExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ key: string; url: string } | null>(null);
   const [previewError, setPreviewError] = useState<{ key: string; message: string } | null>(null);
   const [quality, setQuality] = useState(92);
-  const [format, setFormat] = useState<OutputFormat>("jpg");
+  // null until someone picks a format, so a GIF upload defaults to GIF and anything else to JPEG.
+  const [formatChoice, setFormatChoice] = useState<ExportFormat | null>(null);
+  const [gifSource, setGifSource] = useState<{ file: File; isAnimated: boolean } | null>(null);
+  const [exportProgress, setExportProgress] = useState<number | null>(null);
   const [background, setBackground] = useState<BackgroundMode>("cover");
   const [backgroundColor, setBackgroundColor] = useState("#101828");
   const [effect, setEffect] = useState<ImageEffect>("none");
@@ -26,6 +35,30 @@ export default function ExportPanel({ image, platforms, transform }: Props) {
   const [originalDimensions, setOriginalDimensions] = useState<{ width: number; height: number } | null>(null);
 
   const previewUrlRef = useRef<string | null>(null);
+
+  // Format is sniffed from the bytes: the extension cannot say whether a GIF is animated.
+  useEffect(() => {
+    if (!sourceFile) return;
+    let cancelled = false;
+    void readImageFormat(sourceFile)
+      .then((info) => {
+        if (!cancelled) setGifSource(info.kind === "gif" ? { file: sourceFile, isAnimated: info.isAnimated } : null);
+      })
+      .catch(() => {
+        if (!cancelled) setGifSource(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sourceFile]);
+
+  // Ignore a detection result that belongs to a previous upload.
+  const sourceGif = gifSource && gifSource.file === sourceFile ? gifSource : null;
+  const format: ExportFormat =
+    formatChoice === "gif" && !sourceGif ? "jpg" : formatChoice ?? (sourceGif ? "gif" : "jpg");
+  const isGifExport = format === "gif" && sourceGif !== null;
+  // GIF frames are composited losslessly as PNG; the palette step is where GIF quality is spent.
+  const renderFormat: OutputFormat = format === "gif" ? "png" : format;
 
   // Load natural dimensions of the source image
   useEffect(() => {
@@ -49,7 +82,7 @@ const originalPreset: PlatformPreset | null = originalDimensions
     ? {
         id: "original",
         platform: "custom", // <-- Added this
-        format: format,     // <-- Added this
+        format: renderFormat,
         name: "Original Resolution",
         width: originalDimensions.width,
         height: originalDimensions.height,
@@ -74,9 +107,9 @@ const originalPreset: PlatformPreset | null = originalDimensions
   });
 
   const settings: ExportSettings = {
-    format,
+    format: renderFormat,
     quality: quality / 100,
-    background: format === "jpg" && background === "transparent" ? "solid" : background,
+    background: renderFormat === "jpg" && background === "transparent" ? "solid" : background,
     backgroundColor,
     effect,
   };
@@ -95,7 +128,7 @@ const originalPreset: PlatformPreset | null = originalDimensions
   };
 
   const totalEstimatedMB = activePlatforms.reduce((sum, p) => {
-    return sum + calculateEstimatedSizeMB(p.width, p.height, format, quality);
+    return sum + calculateEstimatedSizeMB(p.width, p.height, renderFormat, quality);
   }, 0);
 
   const isLargeFile = totalEstimatedMB > 15;
@@ -112,9 +145,9 @@ const originalPreset: PlatformPreset | null = originalDimensions
     }
 
     const previewSettings: ExportSettings = {
-      format,
+      format: renderFormat,
       quality: quality / 100,
-      background: format === "jpg" && background === "transparent" ? "solid" : background,
+      background: renderFormat === "jpg" && background === "transparent" ? "solid" : background,
       backgroundColor,
       effect,
     };
@@ -141,7 +174,7 @@ const originalPreset: PlatformPreset | null = originalDimensions
     return () => {
       cancelled = true;
     };
-  }, [background, backgroundColor, effect, format, image, previewKey, previewPlatform, quality, transform]);
+  }, [background, backgroundColor, effect, renderFormat, image, previewKey, previewPlatform, quality, transform]);
 
   useEffect(() => {
     return () => {
@@ -154,30 +187,43 @@ const originalPreset: PlatformPreset | null = originalDimensions
 
     setIsExporting(true);
     setError(null);
+    setExportProgress(isGifExport ? 0 : null);
+
+    // A GIF keeps its animation by going through the frame-by-frame exporter; everything else
+    // (including a GIF exported as JPEG/PNG/WebP) takes the single-frame canvas path.
+    const renderOne = (platform: PlatformPreset, index: number) =>
+      isGifExport && sourceGif
+        ? exportGifForPreset(sourceGif.file, platform, transform, settings, (progress) =>
+            setExportProgress((index + progress) / activePlatforms.length)
+          )
+        : resizeImage(image, platform, transform, settings);
 
     try {
       if (activePlatforms.length === 1) {
-        const blob = await resizeImage(image, activePlatforms[0], transform, settings);
+        const blob = await renderOne(activePlatforms[0], 0);
         await downloadBlob(blob, `${activePlatforms[0].id}.${format}`);
       } else {
         const files: Array<{ blob: Blob; filename: string }> = [];
+        const failures: string[] = [];
 
-        for (const platform of activePlatforms) {
+        for (const [index, platform] of activePlatforms.entries()) {
           try {
-            const blob = await resizeImage(image, platform, transform, settings);
+            const blob = await renderOne(platform, index);
             files.push({
               blob,
               filename: `${platform.id}.${format}`,
             });
           } catch (err) {
             console.error(`Failed to resize for ${platform.id}:`, err);
+            failures.push(`${platform.name}: ${err instanceof Error ? err.message : "export failed"}`);
           }
         }
 
         if (files.length > 0) {
           await downloadZip(files, "imagefit-export.zip");
+          if (failures.length > 0) setError(`${failures.length} of ${activePlatforms.length} exports failed. ${failures[0]}`);
         } else {
-          setError("Failed to export any images");
+          setError(failures[0] ?? "Failed to export any images");
         }
       }
     } catch (err) {
@@ -185,6 +231,7 @@ const originalPreset: PlatformPreset | null = originalDimensions
       console.error("Export error:", err);
     } finally {
       setIsExporting(false);
+      setExportProgress(null);
     }
   }
 
@@ -230,7 +277,9 @@ const originalPreset: PlatformPreset | null = originalDimensions
 
       <div className="mt-4 border border-white/10 bg-[#090a09] p-3">
         <div className="flex items-center justify-between gap-3">
-          <p className="text-sm font-medium text-[#d9dbd2]">Export preview</p>
+          <p className="text-sm font-medium text-[#d9dbd2]">
+            Export preview{isGifExport && sourceGif?.isAnimated ? <span className="font-normal text-[#a6aa9d]"> · first frame</span> : null}
+          </p>
           {previewPlatform ? (
             <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#a6aa9d]">
               {previewPlatform.width}x{previewPlatform.height}
@@ -284,7 +333,11 @@ const originalPreset: PlatformPreset | null = originalDimensions
           onChange={(event) => setQuality(Number(event.target.value))}
           aria-label="Set JPEG and WebP compression quality"
         />
-        <p className="mt-2 text-xs text-[#8f9389]">WebP at 65–82% is usually the smallest option. PNG preserves detail but is not compressed by this slider.</p>
+        <p className="mt-2 text-xs text-[#8f9389]">
+          {isGifExport
+            ? "For GIF, 80% and up keeps the full 256-colour palette; lower settings use 128 colours for a smaller file."
+            : "WebP at 65–82% is usually the smallest option. PNG preserves detail but is not compressed by this slider."}
+        </p>
       </div>
 
       <div className="mt-4 border border-white/10 bg-[#1b1e1a] p-4">
@@ -295,14 +348,17 @@ const originalPreset: PlatformPreset | null = originalDimensions
           id="export-format"
           value={format}
           onChange={(event) => {
-            const nextFormat = event.target.value as OutputFormat;
-            setFormat(nextFormat);
+            const nextFormat = event.target.value as ExportFormat;
+            setFormatChoice(nextFormat);
             if (nextFormat === "jpg" && background === "transparent") {
               setBackground("solid");
             }
           }}
           className="mt-2 w-full border border-white/10 bg-[#151714] px-3 py-2 text-sm text-[#f4f4ed] outline-none focus:border-[#d7ff47]"
         >
+          {sourceGif ? (
+            <option value="gif">{sourceGif.isAnimated ? "GIF — keeps the animation" : "GIF — same format as your upload"}</option>
+          ) : null}
           <option value="jpg">JPEG — compatible and compact</option>
           <option value="webp">WebP — smallest modern files</option>
           <option value="png">PNG — crisp and lossless</option>
@@ -382,12 +438,20 @@ const originalPreset: PlatformPreset | null = originalDimensions
       {/* File Size Estimation & Warnings */}
       {activePlatforms.length > 0 ? (
         <div className="mt-4 border border-white/10 bg-[#10120f] p-3">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-[#aeb2a5]">Estimated total size</span>
-            <span className="font-mono font-semibold text-[#f4f4ed]">~{totalEstimatedMB.toFixed(2)} MB</span>
-          </div>
+          {isGifExport ? (
+            <p className="text-xs text-[#aeb2a5]">
+              {sourceGif?.isAnimated
+                ? "Animated GIF: the file size depends on how many frames the animation has."
+                : "GIF export: one frame, up to 256 colours."}
+            </p>
+          ) : (
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-[#aeb2a5]">Estimated total size</span>
+              <span className="font-mono font-semibold text-[#f4f4ed]">~{totalEstimatedMB.toFixed(2)} MB</span>
+            </div>
+          )}
 
-          {isLargeFile ? (
+          {isLargeFile && !isGifExport ? (
             <div className="mt-2 flex items-start gap-2 border border-[#ff7448]/40 bg-[#2b1913] p-2.5 text-xs text-[#ffb39d]">
               <AlertTriangle className="h-4 w-4 shrink-0 text-[#ff7448]" />
               <span>
@@ -412,7 +476,9 @@ const originalPreset: PlatformPreset | null = originalDimensions
       >
         {isExporting ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Download className="h-4 w-4" aria-hidden="true" />}
         {isExporting
-          ? "Exporting..."
+          ? exportProgress !== null
+            ? `Exporting ${Math.round(exportProgress * 100)}%`
+            : "Exporting..."
           : useOriginalSize
           ? "Export original resolution"
           : activePlatforms.length > 1
